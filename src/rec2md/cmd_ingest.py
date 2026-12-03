@@ -3,7 +3,7 @@
   rec2md ingest E:\\REC_DIR D:\\recordings --dry-run                       # 무엇을 받을지(쓰지 않음)
   rec2md ingest E:\\REC_DIR D:\\recordings                                 # ① 새 파일만 복사 + sha1 확인
   rec2md ingest E:\\REC_DIR D:\\recordings --batch -- --remote studio      # ② 이어서 보관 폴더를 batch로 전사
-  rec2md ingest E:\\REC_DIR D:\\recordings --move-processed E:\\처리완료    # ③ 끝난 것만 녹음기 안에서 옮김
+  rec2md ingest E:\\REC_DIR D:\\recordings --move-processed E:\\처리완료    # ③ 끝난 것만 녹음기 안에서 옮김(연번을 떼고 주제 이름으로)
 
 - ① 녹음기 폴더 바로 아래 녹음 파일 중 매니페스트(<보관 폴더>/.rec2md-ingest.json)에 없는 것만 복사한다.
   녹음은 이름이 아니라 지문(크기 + sha1)으로 구분한다 — 녹음기는 파일을 정리하면 번호를 되감는다(이슈 #40).
@@ -12,6 +12,10 @@
 - ③ `--move-processed <폴더>`: 보관본이 있고, 전사 상태가 done이고 segments.json이 있고, 녹음기 파일의 sha1이 보관본과
   같은 파일만 그 폴더로 옮긴다. 폴더는 녹음기와 같은 디스크여야 한다(이름 바꾸기라 되돌리기 쉽다).
   지정하지 않으면 녹음기에는 아무것도 쓰지 않는다. 지우는 기능은 없다.
+  옮길 때 이름에서 RECnnnnn 연번을 뗀다(녹음기를 떠나면 연번은 의미가 없다): `rec2md index`에서 승인된 이름
+  `20990115_주제-REC00012`가 `REC_20990115_주제.MP3`가 된다. 날짜 자리의 x 표기(`209901xx`)는 그대로 둔다.
+  승인 이름이 없으면 원래 이름으로 옮기고 "주제 이름 없음"이라고 알린다. 같은 이름이 있으면 `_2`, `_3`을 붙인다.
+  `--keep-names`면 원래 이름 그대로 옮긴다. 옮긴 기록(원래 경로 → 새 경로)은 매니페스트의 `moves`에 남는다.
 """
 
 from __future__ import annotations
@@ -32,7 +36,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="받은 뒤 보관 폴더를 rec2md batch로 전사. batch 옵션은 맨 뒤 `--` 다음에")
     p.add_argument("--out", type=Path, help="전사 결과 폴더 (기본: <보관 폴더>/_transcripts, batch와 같음)")
     p.add_argument("--move-processed", type=Path, metavar="폴더",
-                   help="전사가 끝나고 sha1이 맞는 녹음기 파일을 이 폴더로 옮김 (녹음기와 같은 디스크)")
+                   help="전사가 끝나고 sha1이 맞는 녹음기 파일을 이 폴더로 옮김 (녹음기와 같은 디스크). "
+                        "이름은 연번을 뗀 REC_<날짜>_<주제>")
+    p.add_argument("--keep-names", action="store_true",
+                   help="--move-processed에서 이름을 바꾸지 않고 녹음기 이름 그대로 옮김")
     return p
 
 
@@ -55,6 +62,9 @@ def main(argv: list[str]) -> None:
     dest_dir = args.move_processed
     if dest_dir is not None:
         _check_dest(rec, dest_dir)
+    elif args.keep_names:
+        raise SystemExit("--keep-names는 --move-processed와 함께만 쓴다")
+    rename = not args.keep_names
 
     manifest = ig.load_manifest(arc) if arc.is_dir() else {"version": 1, "files": {}}
     entries = ig.plan(rec, arc, manifest)
@@ -68,7 +78,7 @@ def main(argv: list[str]) -> None:
 
     if args.dry_run:
         if dest_dir is not None:
-            print(move_report(entries, arc, manifest, out, dest_dir))
+            print(move_report(entries, arc, manifest, out, dest_dir, rename))
         if args.batch:
             print(f"\n받은 뒤 실행할 batch: rec2md batch {arc} --out {out} {' '.join(batch_args)}".rstrip())
         return
@@ -76,7 +86,7 @@ def main(argv: list[str]) -> None:
     arc.mkdir(parents=True, exist_ok=True)
     failed = _copy_all(entries, arc, manifest)
     batch_error = _run_batch(arc, out, batch_args) if args.batch else None
-    moved, skipped = _move_all(entries, arc, manifest, out, dest_dir) if dest_dir is not None else (0, [])
+    moved, skipped = _move_all(entries, arc, manifest, out, dest_dir, rename) if dest_dir is not None else (0, [])
 
     log(f"끝: 받음 {sum(1 for e in entries if e.kind == ig.KNOWN and e.sha1)}개, 이미 받음 "
         f"{sum(1 for e in entries if e.kind == ig.KNOWN and not e.sha1)}개, 실패 {len(failed)}개"
@@ -117,13 +127,19 @@ def report(entries: list[ig.Entry]) -> str:
     return "\n".join(lines)
 
 
-def move_report(entries: list[ig.Entry], arc: Path, manifest: dict, out: Path, dest_dir: Path) -> str:
+def move_report(entries: list[ig.Entry], arc: Path, manifest: dict, out: Path, dest_dir: Path,
+                rename: bool = True) -> str:
     lines = ["", f"--move-processed {dest_dir} (sha1은 실제 실행 때 확인)"]
+    taken = ig.dest_names(dest_dir)
     for e in entries:
         why = ig.move_check(e, arc, manifest, out, dest_dir)
         if e.kind != ig.KNOWN:
             why = "새 파일 — 받은 뒤 전사가 끝나야 옮김"
-        lines.append(f"  {e.src.name}: {'옮길 후보' if why is None else '그대로 — ' + why}")
+        if why is not None:
+            lines.append(f"  {e.src.name}: 그대로 — {why}")
+            continue
+        name, note = ig.move_target(e, manifest, out, taken, rename)
+        lines.append(f"  {e.src.name}: 옮길 후보 → {name}" + (f"  ({note})" if note else ""))
     return "\n".join(lines)
 
 
@@ -163,22 +179,25 @@ def _run_batch(arc: Path, out: Path, batch_args: list[str]) -> str | None:
     return None
 
 
-def _move_all(entries: list[ig.Entry], arc: Path, manifest: dict, out: Path, dest_dir: Path) -> tuple[int, list]:
+def _move_all(entries: list[ig.Entry], arc: Path, manifest: dict, out: Path, dest_dir: Path,
+              rename: bool = True) -> tuple[int, list]:
     dest_dir.mkdir(exist_ok=True)
     moved, skipped = 0, []
+    taken = ig.dest_names(dest_dir)
     for e in entries:
         why = ig.move_check(e, arc, manifest, out, dest_dir)
         if why:
             skipped.append((e.src.name, why))
             log(f"그대로 둠: {e.src.name} — {why}")
             continue
+        name, note = ig.move_target(e, manifest, out, taken, rename)
         try:
-            ig.move_out(e, arc, manifest, dest_dir)
+            target = ig.move_out(e, arc, manifest, dest_dir, name)
         except Exception as ex:
             skipped.append((e.src.name, f"오류 {type(ex).__name__}: {ex}"))
             log(f"옮기지 못함: {e.src.name} — {ex}")
             continue
         moved += 1
         ig.save_manifest(arc, manifest)
-        log(f"옮김: {e.src.name} → {dest_dir}")
+        log(f"옮김: {e.src.name} → {target}" + (f" ({note})" if note else ""))
     return moved, skipped

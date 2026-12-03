@@ -192,7 +192,7 @@ def test_move_needs_segments_and_respects_renamed_outputs(dirs, tmp_path):
     (arc / "_transcripts" / "REC00001.segments.json").unlink()      # done이지만 결과가 없다
     _mark_done(arc, "REC00002.MP3", outputs="20261104-meeting")      # index rename으로 출력 이름이 바뀜
     cmd_ingest.main([str(rec), str(arc), "--move-processed", str(done)])
-    assert sorted(p.name for p in done.iterdir()) == ["REC00002.MP3"]
+    assert sorted(p.name for p in done.iterdir()) == ["REC_20261104-meeting.MP3"]
 
 
 def test_move_refuses_when_archive_copy_changed(dirs, tmp_path):
@@ -215,8 +215,9 @@ def test_move_never_overwrites_destination(dirs, tmp_path):
     cmd_ingest.main([str(rec), str(arc)])
     _mark_done(arc, "REC00001.MP3")
     cmd_ingest.main([str(rec), str(arc), "--move-processed", str(done)])
-    assert (rec / "REC00001.MP3").exists()
+    assert not (rec / "REC00001.MP3").exists()
     assert (done / "REC00001.MP3").read_bytes() == b"older recording with the same number"
+    assert (done / "REC00001_2.MP3").read_bytes() == _data(1)
 
 
 def test_move_dest_must_not_be_recorder_or_other_disk(dirs, monkeypatch):
@@ -306,3 +307,107 @@ def test_truncated_archive_copy_is_kept_and_recopied_under_new_name(dirs):
     _rec(rec, "REC00001.MP3", _data(2))
     cmd_ingest.main([str(rec), str(arc)])
     assert not (arc / "REC00001.MP3").exists() and (arc / "REC00001-3.MP3").read_bytes() == _data(2)
+
+
+# ---- 처리완료로 옮길 때 연번을 떼고 주제 이름으로 (2026-12-03)
+
+def _approve(arc, name, **agent):
+    out = arc / "_transcripts"
+    idx_p = out / "index.json"
+    idx = json.loads(idx_p.read_text()) if idx_p.exists() else {"version": 1, "items": []}
+    idx["items"].append({"source": name, "stem": os.path.splitext(name)[0], "rec": os.path.splitext(name)[0],
+                         "agent": agent, "approved": True})
+    idx_p.write_text(json.dumps(idx, ensure_ascii=False))
+
+
+@pytest.mark.parametrize("stem, expect", [
+    ("20991115_가짜주간회의-REC00012", "REC_20991115_가짜주간회의.MP3"),
+    ("20991115_가짜회의_REC00012", "REC_20991115_가짜회의.MP3"),
+    ("209911xx_가짜회의-REC00012", "REC_209911xx_가짜회의.MP3"),
+    ("2099111x_가짜회의", "REC_2099111x_가짜회의.MP3"),
+    ("REC_20991115_이미바뀜", "REC_20991115_이미바뀜.MP3"),
+    ("REC00012", None),
+    ("", None),
+    (None, None),
+])
+def test_processed_name(stem, expect):
+    assert ig.processed_name(stem, ".MP3") == expect
+
+
+def test_move_strips_number_using_approved_index_name(dirs, tmp_path, capsys):
+    rec, arc = dirs
+    done = tmp_path / "done"
+    for i in (1, 2, 3):
+        _rec(rec, f"REC0000{i}.MP3", _data(i))
+    cmd_ingest.main([str(rec), str(arc)])
+    for i in (1, 2, 3):
+        _mark_done(arc, f"REC0000{i}.MP3")
+    _approve(arc, "REC00001.MP3", date="2099-11-15", date_precision="day", date_confidence="high", topic="가짜 회의")
+    _approve(arc, "REC00002.MP3", date="2099-11", date_precision="month", date_confidence="medium",
+             topic="가짜 회의")
+    capsys.readouterr()
+    cmd_ingest.main([str(rec), str(arc), "--dry-run", "--move-processed", str(done)])
+    shown = capsys.readouterr().out
+    assert "REC00001.MP3: 옮길 후보 → REC_20991115_가짜_회의.MP3" in shown
+    assert "REC00002.MP3: 옮길 후보 → REC_209911xx_가짜_회의.MP3" in shown
+    assert "REC00003.MP3: 옮길 후보 → REC00003.MP3  (주제 이름 없음" in shown
+    assert not done.exists()
+    cmd_ingest.main([str(rec), str(arc), "--move-processed", str(done)])
+    assert sorted(p.name for p in done.iterdir()) == ["REC00003.MP3", "REC_20991115_가짜_회의.MP3",
+                                                      "REC_209911xx_가짜_회의.MP3"]
+    assert (done / "REC_20991115_가짜_회의.MP3").read_bytes() == _data(1)
+    moves = json.loads((arc / ig.MANIFEST).read_text(encoding="utf-8"))["moves"]
+    assert {(os.path.basename(m["from"]), os.path.basename(m["to"])) for m in moves} == {
+        ("REC00001.MP3", "REC_20991115_가짜_회의.MP3"), ("REC00002.MP3", "REC_209911xx_가짜_회의.MP3"),
+        ("REC00003.MP3", "REC00003.MP3")}
+
+
+def test_move_same_topic_twice_gets_suffix_and_unapproved_is_not_used(dirs, tmp_path):
+    rec, arc = dirs
+    done = tmp_path / "done"
+    _rec(done, "REC_20991115_가짜회의.MP3", b"earlier")
+    for i in (1, 2, 3):
+        _rec(rec, f"REC0000{i}.MP3", _data(i))
+    cmd_ingest.main([str(rec), str(arc)])
+    for i in (1, 2, 3):
+        _mark_done(arc, f"REC0000{i}.MP3")
+    for i in (1, 2):
+        _approve(arc, f"REC0000{i}.MP3", proposed_name="20991115_가짜회의-REC0000" + str(i))
+    _approve(arc, "REC00003.MP3", topic="미승인")
+    idx_p = arc / "_transcripts" / "index.json"
+    idx = json.loads(idx_p.read_text())
+    idx["items"][-1]["approved"] = False
+    idx_p.write_text(json.dumps(idx, ensure_ascii=False))
+    cmd_ingest.main([str(rec), str(arc), "--move-processed", str(done)])
+    assert (done / "REC_20991115_가짜회의.MP3").read_bytes() == b"earlier"
+    assert {(done / n).read_bytes() for n in ("REC_20991115_가짜회의_2.MP3", "REC_20991115_가짜회의_3.MP3")} == {
+        _data(1), _data(2)}
+    assert (done / "REC00003.MP3").read_bytes() == _data(3)
+
+
+def test_keep_names_moves_without_renaming(dirs, tmp_path):
+    rec, arc = dirs
+    done = tmp_path / "done"
+    _rec(rec, "REC00001.MP3", _data(1))
+    cmd_ingest.main([str(rec), str(arc)])
+    _mark_done(arc, "REC00001.MP3")
+    _approve(arc, "REC00001.MP3", proposed_name="20991115_가짜회의-REC00001")
+    cmd_ingest.main([str(rec), str(arc), "--move-processed", str(done), "--keep-names"])
+    assert sorted(p.name for p in done.iterdir()) == ["REC00001.MP3"]
+    with pytest.raises(SystemExit, match="--keep-names"):
+        cmd_ingest.main([str(rec), str(arc), "--keep-names"])
+
+
+def test_stale_index_item_is_not_used_for_name(dirs, tmp_path):
+    rec, arc = dirs
+    done = tmp_path / "done"
+    _rec(rec, "REC00001.MP3", _data(1))
+    cmd_ingest.main([str(rec), str(arc)])
+    _mark_done(arc, "REC00001.MP3")
+    _approve(arc, "REC00001.MP3", proposed_name="20991115_가짜회의-REC00001")
+    idx_p = arc / "_transcripts" / "index.json"
+    idx = json.loads(idx_p.read_text())
+    idx["items"][0]["stale"] = True
+    idx_p.write_text(json.dumps(idx, ensure_ascii=False))
+    cmd_ingest.main([str(rec), str(arc), "--move-processed", str(done)])
+    assert sorted(p.name for p in done.iterdir()) == ["REC00001.MP3"]
