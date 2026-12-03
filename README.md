@@ -117,12 +117,13 @@ rec2md remote fetch <job>                      # 연결이 끊겨 중단됐으�
 ```sh
 rec2md ingest E:\REC_DIR D:\recordings --dry-run                      # 받을 것·옮길 것만 보기
 rec2md ingest E:\REC_DIR D:\recordings --batch -- --remote studio     # 받고 → batch로 전사 (`--` 뒤는 batch 옵션)
-rec2md ingest E:\REC_DIR D:\recordings --move-processed E:\처리완료   # 전사 done + sha1 일치만 녹음기 안에서 옮김
+rec2md ingest E:\REC_DIR D:\recordings --move-processed E:\처리완료   # 전사 done + sha1 일치만 녹음기 안에서 옮김(연번 떼고 주제 이름으로)
 ```
 
 - 녹음기는 파일을 정리하면 번호를 되감아 **같은 이름의 다른 녹음**을 만든다. 그래서 녹음은 지문(크기 + sha1)으로 구분하고(`<보관 폴더>/.rec2md-ingest.json`), 보관 폴더에 같은 이름이 있으면 덮어쓰지 않고 `-2` 같은 접미사를 붙인다.
 - 녹음기는 느리다(USB 약 0.5MB/s). 이미 받았는지는 크기와 앞뒤 64KB로 보고, 새 파일은 한 번만 읽어 `.part`에 쓴 뒤 보관본 sha1이 같을 때만 이름을 바꾼다.
 - `--move-processed`는 녹음기와 같은 디스크의 폴더만 받는다(이름 바꾸기). 옵션이 없으면 녹음기에는 아무것도 쓰지 않는다. 지우는 기능은 없다.
+- 처리완료로 옮길 때 `RECnnnnn` 연번을 뗀다. 녹음기를 떠나면 연번은 의미가 없기 때문이다. `rec2md index`에서 승인된 이름 `20991115_주제-REC00012`(또는 `index rename` 결과)가 `REC_20991115_주제.MP3`가 되고, 날짜 자리의 x 표기(`209911xx`)는 그대로 둔다. 승인 이름이 없으면 원래 이름으로 옮기고 "주제 이름 없음"이라고 알린다. 같은 이름이 있으면 덮어쓰지 않고 `_2`, `_3`을 붙인다. `--dry-run`에 새 이름이 나오고, 이름을 그대로 두려면 `--keep-names`. 옮긴 기록(원래 경로 → 새 경로)은 매니페스트의 `moves`에 남는다.
 
 ### 맥락 보정 (회의 시리즈 용어집)
 
