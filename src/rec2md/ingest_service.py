@@ -537,7 +537,8 @@ def add_auto(report: dict, decisions: list[dict], moved: list[dict], problems: l
 
 def remind_command(cfg: Config, text: str) -> list[str]:
     """알림을 보내는 명령(셸 없이 부를 인자 리스트). ssh-remind는 원격(studio)의 Hermes 리마인더를 1분 뒤로 건다.
-    한글이 Windows ssh 인자 변환에서 깨지지 않게 본문은 base64로 넘기고 원격 python이 푼다."""
+    한글이 Windows ssh 인자 변환에서 깨지지 않게 본문은 base64로 넘기고 원격 python이 푼다.
+    ssh 비대화형 셸의 PATH에는 ~/.local/bin이 없어 remind.py가 hermes를 못 찾는다(2026-12-11). 앞에 붙여 준다."""
     kind = cfg.notify
     if kind == "jaix":
         return ["jaix", "hermes", "remind", "in 1m", text]
@@ -548,7 +549,8 @@ def remind_command(cfg: Config, text: str) -> list[str]:
         py = shlex.quote(cfg.remind_python)
         decode = (f"{py} -c 'import base64,sys; sys.stdout.write(base64.b64decode(sys.argv[1]).decode())' "
                   f"{b64}")
-        cmd = f"{py} {shlex.quote(cfg.remind_script)} 'in 1m' \"$({decode})\""
+        cmd = (f"PATH=\"$HOME/.local/bin:$PATH\" "
+               f"{py} {shlex.quote(cfg.remind_script)} 'in 1m' \"$({decode})\"")
         return ["ssh", "-n", *SSH_OPTS, host, cmd]
     raise ValueError(kind)
 

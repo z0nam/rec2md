@@ -210,6 +210,7 @@ def test_ssh_remind_command_passes_text_as_base64():
     assert base64.b64decode(b64).decode() == "새 녹음 2개 받음 'q' \"dq\" $(rm)"
     assert remote.isascii()
     # 원격 셸이 실제로 푸는지(이 머신의 sh·python3로)
+    assert remote.startswith('PATH="$HOME/.local/bin:$PATH" ')   # 비대화형 ssh에서 hermes를 찾게
     sh = remote.replace("python3 dev/hermes-slackbot/scripts/remind.py 'in 1m' ", "printf %s ")
     out = subprocess.run(["sh", "-c", sh], capture_output=True, text=True).stdout
     assert out == "새 녹음 2개 받음 'q' \"dq\" $(rm)"
